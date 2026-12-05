@@ -30,10 +30,6 @@ jobs:
       LINUXDO_CALLBACK_URL: ${{ secrets.LINUXDO_CALLBACK_URL || vars.LINUXDO_CALLBACK_URL }}
       LINUXDO_SWITCH: ${{ secrets.LINUXDO_SWITCH || vars.LINUXDO_SWITCH }}
 
-    outputs:
-      worker_url: ${{ steps.deploy.outputs.worker_url }}
-
-
     steps:
       - name: 🚚 检出代码仓库 / Checkout repository
         uses: actions/checkout@v4
@@ -201,39 +197,34 @@ jobs:
           sed -i "s|\${D1_DATABASE_ID}|$D1_ID|g" "$CONFIG_FILE"
           echo "✅ Setup completed."
 
-      - name: 🚀 开始部署 / Start deployment
-        id: deploy
+      - name: 🚀 部署并初始化 / Deploy and initialize
         working-directory: ./mail-worker
+        shell: bash
         run: |
           echo "🚀 Starting deployment..."
-          pnpm wrangler deploy -c wrangler-action.toml 2>&1 \
-            | tee deploy.log \
-            | grep -v "https://.*\.workers\.dev" \
-            | sed -E 's/env\.domain .*/env.domain (***)/' \
-            || true
-          
-          DEPLOY_EXIT_CODE=${PIPESTATUS[0]}
-          if [ $DEPLOY_EXIT_CODE -ne 0 ]; then
-            exit 1
+          deploy_log="$(mktemp)"
+          trap 'rm -f "$deploy_log"' EXIT
+          if pnpm wrangler deploy -c wrangler-action.toml 2>&1 \
+            | tee "$deploy_log" \
+            | sed -E '/https:\/\/[^[:space:]]+\.workers\.dev/d; s/env\.domain .*/env.domain (***)/'; then
+            :
+          else
+            deploy_exit_code=$?
+            echo "❌ Wrangler deployment failed (exit $deploy_exit_code)."
+            exit "$deploy_exit_code"
           fi
-          
-          WORKER_URL=$(grep -o "https://.*\.workers\.dev" deploy.log || echo "")
-          
+
+          WORKER_URL="${CUSTOM_DOMAIN:+https://$CUSTOM_DOMAIN}"
+          if [ -z "$WORKER_URL" ]; then
+            WORKER_URL="$(grep -Eo 'https://[a-zA-Z0-9.-]+\.workers\.dev' "$deploy_log" | head -n 1 || true)"
+          fi
           if [ -n "$WORKER_URL" ]; then
             echo "::add-mask::$WORKER_URL"
           fi
-          
-          echo "worker_url=$WORKER_URL" >> $GITHUB_OUTPUT
-          echo "✅ Setup completed."
 
-      - name: ♻️ 初始化数据库 / Initialize database
-        run: |
           echo "🛠️ Starting database initialization..."
           sleep 15
-          
-          WORKER_URL="${CUSTOM_DOMAIN:+https://$CUSTOM_DOMAIN}"
-          WORKER_URL="${WORKER_URL:-${{ steps.deploy.outputs.worker_url }}}"
-          
+
           if [ -z "$WORKER_URL" ]; then
             echo "❌ Preview URL not available. Please set CUSTOM_DOMAIN."
             exit 1
